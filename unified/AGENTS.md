@@ -45,3 +45,8 @@ by Apple's swift-syntax rather than by tree-sitter.
 - Do not edit `.expected` files manually. To update the expected output, pass `--learn` to the `codeql test run` command.
 
 - To run a specific test, pass the specific directory to the `codeql test run` command instead of `ql/test`.
+
+<!-- SYNEXIA-LDD-INHERIT-1 -->
+## Log-Driven Scaffolding Development (LDD)
+
+Apply the [repository LDD rule](../AGENTS.md) to code, tests and documentation in this scope. Start with a chat request or TODO. Trace contracts, imports, callers and callees down to each atom. Log redacted observations on entry, return and failure. Use MOP, M3 and CPULLM on CPU to review gaps. Keep unfinished stubs isolated and preserve working behavior. Verify affected callers and each parent on the way up. A log or summary alone cannot pass a gate. Keep stricter local rules in force.
