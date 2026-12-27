@@ -6,7 +6,6 @@ private import unified
 private import unified as U
 private import AllDataFlow
 private import codeql.ssa.Ssa
-private import codeql.util.Void
 
 module LocalSsaInput implements InputSig<Location, BasicBlock> {
   class SourceVariable extends LocalVariable {
@@ -19,7 +18,7 @@ module LocalSsaInput implements InputSig<Location, BasicBlock> {
       performsVariableAccess(_, v, TWrite(), bb.getNode(i))
       or
       // Add implicit initialization of all variables at index -1 before the entry block
-      bb.(EntryBasicBlock).getEnclosingCallable() = v.getDeclaringCallable() and
+      bb.(ControlFlow::EntryBasicBlock).getEnclosingCallable() = v.getDeclaringCallable() and
       i = -1
     )
   }
@@ -40,18 +39,70 @@ module LocalSsaOutput = Make<Location, Cfg, LocalSsaInput>;
 
 private import LocalSsaOutput
 
-module LocalSsaDataFlowInput implements DataFlowIntegrationInputSig {
-  class GuardValue = Void;
+private module SsaInput implements SsaInputSig {
+  private import codeql.unified.internal.ExprPositions
 
-  class Guard extends Void {
-    string toString() { none() }
+  class Expr = U::Expr;
 
-    predicate hasValueBranchEdge(BasicBlock bb1, BasicBlock bb2, GuardValue val) { none() }
+  class Parameter = U::Parameter;
 
-    predicate valueControlsBranchEdge(BasicBlock bb1, BasicBlock bb2, GuardValue val) { none() }
+  class VariableWrite instanceof BuilderNode {
+    private AstNode writeAccess;
+
+    VariableWrite() { this.isLocalVariableWrite(writeAccess, _) }
+
+    Expr asExpr() { hasIncomingValue(writeAccess, result) }
+
+    Expr getValue() {
+      exists(VariableDeclaration decl |
+        writeAccess = decl.getPattern() and result = decl.getValue()
+      )
+      or
+      exists(AssignExpr assignment |
+        writeAccess = assignment.getTarget() and result = assignment.getValue()
+      )
+      or
+      writeAccess = result.(CompoundAssignExpr).getTarget()
+      // TODO: Add case for prefix unary crement operations
+    }
+
+    predicate isParameterInit(Parameter p) { p.getPattern() = writeAccess }
+
+    string toString() { result = super.toString() }
+
+    Location getLocation() { result = super.getLocation() }
   }
 
-  predicate guardDirectlyControlsBlock(Guard guard, BasicBlock bb, GuardValue val) { none() }
+  predicate explicitWrite(VariableWrite w, BasicBlock bb, int i, LocalSsaInput::SourceVariable v) {
+    exists(AstNode repr |
+      w.(BuilderNode).isLocalVariableWrite(repr, v) and
+      performsVariableAccess(repr, v, _, bb.getNode(i))
+    )
+  }
+
+  predicate explicitRead(Expr e, LocalSsaInput::SourceVariable v) {
+    e.(LocalVariableAccess).getLocalVariable() = v and hasResultValue(e)
+  }
+}
+
+module SsaPublic {
+  private module SsaImpl2 = MakeSsa<SsaInput>;
+
+  import SsaImpl2::Ssa
+}
+
+module LocalSsaDataFlowInput implements DataFlowIntegrationInputSig {
+  class GuardValue = U::GuardValue;
+
+  class Guard = U::Guard;
+
+  predicate guardDirectlyControlsBlock(Guard guard, BasicBlock bb, GuardValue val) {
+    guard.directlyValueControls(bb, val)
+  }
+
+  predicate guardControlsBlock(Guard guard, BasicBlock bb, GuardValue val) {
+    guard.valueControls(bb, val)
+  }
 }
 
 module LocalSsaDataFlowOutput = DataFlowIntegration<LocalSsaDataFlowInput>;

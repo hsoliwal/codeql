@@ -7,7 +7,7 @@ private import unified as Unified
 private import TypeMention
 private import TypeInference
 private import codeql.unified.internal.StaticNameBinding
-private import codeql.unified.internal.mad.LegacyMaD as MaD
+private import codeql.unified.internal.ParameterEx
 
 /**
  * Holds if `a` is an associated type of `c`, in which case we model it
@@ -40,10 +40,9 @@ predicate associatedTypeParameterInherited(
   name = a.getName()
 }
 
-private predicate isNestedType(Member m, Identifier nested, ClassLikeDeclaration parent) {
-  exists(parent.getNameNode()) and
+private predicate isNestedType(Member m, Identifier nested, ClassLikeElement parent) {
   nested = m.getNameNode() and
-  m = parent.getAMemberIncludingExtensions() and
+  m = parent.getAMember() and
   (
     exists(m.(ClassLikeDeclaration).getNameNode())
     or
@@ -53,16 +52,12 @@ private predicate isNestedType(Member m, Identifier nested, ClassLikeDeclaration
 
 cached
 newtype TType =
-  TClassLikeDeclarationType(ClassLikeDeclaration c) {
-    CachedStage::ref() and
-    exists(c.getNameNode())
-  } or
+  TClassLikeType(ClassLikeElement e) { CachedStage::ref() } or
   TAliasType(TypeAliasDeclaration alias) or
-  TClosureParameterPseudoType(Parameter p) {
-    exists(FunctionExpr fe |
-      p = fe.getAParameter() and
-      not exists(p.getType())
-    )
+  TMetaType(ClassLikeElement e) { exists(TClassLikeType(e)) } or
+  TClosureParameterPseudoType(ParameterEx p) {
+    p.isFunctionExprParameter(_, _) and
+    not exists(p.getType())
   } or
   TTypeParameterType(Unified::TypeParameter tp) or
   TAssociatedTypeParameterType(
@@ -71,7 +66,6 @@ newtype TType =
     associatedTypeParameter(c, a, inherited)
   } or
   TParentTypeParameterType(Member m) { isNestedType(m, _, _) } or
-  TModelType(MaD::TypeSelector selector) { not exists(selector.getDeclaration()) } or
   TUnknownType() or
   TUnknownTypeTypeParameter(int i) { i in [0 .. 20] }
 
@@ -104,9 +98,8 @@ abstract private class TypeImpl extends TType {
   }
 
   /** Gets the parent type of this nested type, if any. */
-  ClassLikeDeclarationType getParentType() {
-    result.getClassLikeDeclaration() =
-      this.getATypeParameter().(ParentTypeParameterType).getParent()
+  ClassLikeType getParentType() {
+    result.getClassLikeElement() = this.getATypeParameter().(ParentTypeParameterType).getParent()
   }
 
   /** Gets the name node of this type, if any. */
@@ -119,36 +112,67 @@ abstract private class TypeImpl extends TType {
   abstract Location getLocation();
 
   /** Gets the class whose instances are described by this type. */
-  ClassLikeDeclaration asClass() { this = TClassLikeDeclarationType(result) }
+  ClassLikeDeclaration asClass() { result = this.(ClassLikeType).getClassLikeDeclaration() }
 }
 
 /**
- * A type representing a class-like declaration.
+ * A type representing a class-like element, that is, either a class-like declaration
+ * or a type that is only known from a models-as-data row.
  */
-class ClassLikeDeclarationType extends TypeImpl, TClassLikeDeclarationType {
-  ClassLikeDeclaration c;
+class ClassLikeType extends TypeImpl, TClassLikeType {
+  private ClassLikeElement e;
 
-  ClassLikeDeclarationType() { this = TClassLikeDeclarationType(c) }
+  ClassLikeType() { this = TClassLikeType(e) }
 
-  ClassLikeDeclaration getClassLikeDeclaration() { result = c }
+  /** Gets the class-like element represented by this type. */
+  ClassLikeElement getClassLikeElement() { result = e }
 
-  string getName() { result = c.getName() }
+  /** Gets the primary declaration of this type, if any. */
+  ClassLikeDeclaration getClassLikeDeclaration() { result = e.asClassLikeDeclaration() }
 
-  override Identifier getNameNode() { result = c.getNameNode() }
+  string getName() { result = e.getName() }
+
+  override Identifier getNameNode() { result = this.getClassLikeDeclaration().getNameNode() }
 
   override TypeParameter getPositionalTypeParameter(int i) {
-    result = TTypeParameterType(c.getTypeParameter(i))
+    result = TTypeParameterType(this.getClassLikeDeclaration().getTypeParameter(i))
   }
 
   override TypeParameter getATypeParameter() {
     result = super.getATypeParameter()
     or
-    result = TAssociatedTypeParameterType(c, _, _)
+    result = TAssociatedTypeParameterType(this.getClassLikeDeclaration(), _, _)
   }
 
-  override string toString() { result = c.getQualifiedName() }
+  override string toString() { result = e.getQualifiedName() }
 
-  override Location getLocation() { result = c.getLocation() }
+  override Location getLocation() { result = e.getLocation() }
+}
+
+/**
+ * A type representing a class-like element itself, as opposed to instances of it.
+ *
+ * For example, in `Foo.bar`, the base `Foo` has the meta type of `Foo`. In Swift, this
+ * corresponds to the type `Foo.Type`.
+ */
+class MetaType extends TypeImpl, TMetaType {
+  private ClassLikeElement e;
+
+  MetaType() { this = TMetaType(e) }
+
+  /** Gets the class-like element whose meta type this is. */
+  ClassLikeElement getClassLikeElement() { result = e }
+
+  /** Gets the type of instances of the class-like element, as opposed to the element itself. */
+  ClassLikeType getInstanceType() { result.getClassLikeElement() = e }
+
+  override Identifier getNameNode() { none() }
+
+  override TypeParameter getPositionalTypeParameter(int i) { none() }
+
+  override string toString() { result = e.getQualifiedName() + ".Type" }
+
+  override Location getLocation() { result = e.getLocation() }
 }
 
 /**
@@ -176,26 +200,6 @@ class AliasType extends TypeImpl, TAliasType {
 }
 
 /**
- * A type described by a type selector in a models-as-data row.
- */
-class ModelType extends TypeImpl, TModelType {
-  private MaD::TypeSelector selector;
-
-  ModelType() { this = TModelType(selector) }
-
-  /** Gets the type selector describing this type. */
-  MaD::TypeSelector getTypeSelector() { result = selector }
-
-  override TypeParameter getPositionalTypeParameter(int i) { none() }
-
-  override Identifier getNameNode() { none() }
-
-  override string toString() { result = selector }
-
-  override Location getLocation() { result instanceof EmptyLocation }
-}
-
-/**
  * A pseudo type that does not correspond to any concrete type in the source code.
  */
 abstract class PseudoType extends TypeImpl {
@@ -217,11 +221,11 @@ class UnknownType extends PseudoType, TUnknownType {
  * A type representing a closure parameter.
  */
 class ClosureParameterPseudoType extends PseudoType, TClosureParameterPseudoType {
-  private Parameter param;
+  private ParameterEx param;
 
   ClosureParameterPseudoType() { this = TClosureParameterPseudoType(param) }
 
-  Parameter getParam() { result = param }
+  ParameterEx getParam() { result = param }
 
   override TypeParameter getPositionalTypeParameter(int i) { none() }
 
@@ -339,7 +343,7 @@ class ParentTypeParameterType extends TypeParameter, TParentTypeParameterType {
 
   ParentTypeParameterType() { this = TParentTypeParameterType(m) }
 
-  ClassLikeDeclaration getParent() { isNestedType(m, _, result) }
+  ClassLikeElement getParent() { isNestedType(m, _, result) }
 
   override Member getDeclaringItem() { result = m }
 

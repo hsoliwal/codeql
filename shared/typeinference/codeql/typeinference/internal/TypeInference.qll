@@ -1356,12 +1356,24 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
 
       pragma[nomagic]
       private predicate directTypeMatch0(
-        Access a, DeclarationPosition dpos, AccessEnvironment e, Declaration target,
+        Access a, AccessEnvironment e, AccessPosition apos, Declaration target,
         TypePath pathToTypeParam, TypeParameter tp
       ) {
-        hasNotTypeArgument(a, target, tp) and
-        tp = target.getDeclaredType(dpos, pathToTypeParam) and
-        target = a.getTarget(e)
+        exists(DeclarationPosition dpos |
+          hasNotTypeArgument(a, target, tp) and
+          tp = target.getDeclaredType(dpos, pathToTypeParam) and
+          target = a.getTarget(e) and
+          accessDeclarationPositionMatch(apos, dpos)
+        )
+      }
+
+      pragma[nomagic]
+      private predicate hasTargetInEnv(Access a, AccessEnvironment e) { exists(a.getTarget(e)) }
+
+      pragma[nomagic]
+      private Type getInferredType(Access a, AccessEnvironment e, AccessPosition apos, TypePath path) {
+        hasTargetInEnv(a, e) and
+        result = a.getInferredType(e, apos, path)
       }
 
       /**
@@ -1372,10 +1384,9 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
       private predicate directTypeMatch(
         Access a, AccessEnvironment e, Declaration target, TypePath path, Type t, TypeParameter tp
       ) {
-        exists(AccessPosition apos, DeclarationPosition dpos, TypePath pathToTypeParam |
-          directTypeMatch0(a, dpos, e, target, pathToTypeParam, tp) and
-          accessDeclarationPositionMatch(apos, dpos) and
-          t = a.getInferredType(e, apos, pathToTypeParam.appendInverse(path))
+        exists(AccessPosition apos, TypePath pathToTypeParam |
+          directTypeMatch0(a, e, apos, target, pathToTypeParam, tp) and
+          t = getInferredType(a, e, apos, pathToTypeParam.appendInverse(path))
         )
       }
 
@@ -1446,7 +1457,7 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
             exists(AccessPosition apos |
               accessDeclarationPositionMatch(apos, dpos) and
               target = a.getTarget(e) and
-              t = a.getInferredType(e, apos, TypePath::nil())
+              t = getInferredType(a, e, apos, TypePath::nil())
             )
           }
 
@@ -1462,11 +1473,10 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
             result = target.getDeclaredType(dpos, path)
           }
 
-          bindingset[a, e]
           override Type getInferredType(Access a, AccessEnvironment e, TypePath path) {
             exists(AccessPosition apos |
               accessDeclarationPositionMatch(apos, dpos) and
-              result = a.getInferredType(e, apos, path)
+              result = getInferredType(a, e, apos, path)
             )
           }
 
@@ -2320,6 +2330,14 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
       /** A parameter. */
       class Parameter extends VariableDeclaration;
 
+      /** A parameter position in a callable. */
+      bindingset[this]
+      class ParameterPosition {
+        /** Gets a textual representation of this position. */
+        bindingset[this]
+        string toString();
+      }
+
       /**
        * Holds if `p` is an implicit parameter declaration corresponding
        * to variable `v`.
@@ -2360,11 +2378,11 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
         TypeMention getAdditionalTypeParameterConstraint(TypeParameter tp);
 
         /**
-         * Gets the `i`th parameter of this element.
+         * Gets the parameter at position `pos` of this element.
          *
          * This should also include (possibly implicit) `this`/`self` parameters.
          */
-        Parameter getParameter(int i);
+        Parameter getParameter(ParameterPosition pos);
 
         /** Gets the body of this callable, if any. */
         AstNode getBody();
@@ -2395,6 +2413,28 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
         bindingset[this]
         string toString();
       }
+
+      /** An argument to an invocation. */
+      class Argument extends AstNode {
+        /** Gets the value of this argument. */
+        Expr getValue();
+      }
+
+      /** An argument position in an invocation. */
+      bindingset[this]
+      class ArgumentPosition {
+        /** Gets a textual representation of this position. */
+        bindingset[this]
+        string toString();
+      }
+
+      /**
+       * Holds if the parameter position `ppos` matches the argument position
+       * `apos`.
+       */
+      bindingset[apos]
+      bindingset[ppos]
+      predicate parameterMatch(ParameterPosition ppos, ArgumentPosition apos);
 
       /** An invocation expression, for example a call or a variant construction. */
       class Invocation extends Expr {
@@ -2434,11 +2474,11 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
         Type getTypeArgument(int i, TypePath path);
 
         /**
-         * Gets the `i`th argument of this invocation.
+         * Gets the argument at position `pos` of this invocation.
          *
          * This should include the receiver argument for method calls.
          */
-        Expr getArgument(int i);
+        Argument getArgument(ArgumentPosition pos);
 
         /**
          * Gets the target of this invocation in the given resolution context.
@@ -2461,19 +2501,22 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
       }
 
       /**
-       * Gets the inferred type of the `i`th argument of `invocation` at `path` in context
+       * Gets the inferred type of the argument at position `pos` of `invocation` at `path` in context
        * `ctx`, to be used when propagating type information out of the invocation via the
        * target.
        *
-       * By default, this is the inferred type of `invocation.getArgument(i)`, but in for
+       * By default, this is the inferred type of `invocation.getArgument(pos)`, but in for
        * example Rust, post-processing may be needed to take implicit dereferencing and
        * borrowing into account for the receiver type of a method call.
+       *
+       * Furthermore, this allows for synthetic arguments that do not correspond to actual
+       * source code arguments, such as implicit `self` or `this` arguments in method calls.
        */
       bindingset[ctx]
       default Type inferInvocationArgumentType(
-        Invocation invocation, InvocationResolutionContext ctx, int i, TypePath path
+        Invocation invocation, InvocationResolutionContext ctx, ArgumentPosition pos, TypePath path
       ) {
-        result = inferTypeForDefaults(invocation.getArgument(i), path) and
+        result = inferTypeForDefaults(invocation.getArgument(pos), path) and
         exists(ctx)
       }
 
@@ -2492,9 +2535,15 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
        * performing the dual post-processing of `inferInvocationArgumentType`.
        *
        * When no post-processing is needed, simply implement this predicate as
-       * `result = inferInvocationArgumentTypeContextualDefault(_, _, _, arg, path)`.
+       *
+       * ```ql
+       * exists(Invocation invocation, ArgumentPosition pos |
+       *   result = M3::inferInvocationArgumentTypeContextualDefault(invocation, _, pos, path) and
+       *   arg = invocation.getArgument(pos)
+       * )
+       * ```
        */
-      Type inferInvocationArgumentTypeContextual(Expr arg, TypePath path);
+      Type inferInvocationArgumentTypeContextual(Argument arg, TypePath path);
 
       /**
        * Gets the inferred type of `invocation`, found by propagating type information
@@ -2666,10 +2715,21 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
     module Make3<InputSig3 Input3> {
       private import Input3
 
+      /**
+       * Gets a parameter's declaration pattern or an access to its implicit
+       * variable.
+       */
+      private AstNode getAParameterInferenceNode(Parameter p) {
+        result = p.getPattern()
+        or
+        // Implicit parameters do not have a pattern, use an access instead.
+        result = any(Variable v | implicitParameterDecl(p, v)).getAnAccess()
+      }
+
       pragma[nomagic]
       private predicate closureStep(AstNode pattern, TypePath prefix1, Expr c, TypePath prefix2) {
         exists(Closure c0, Parameter p |
-          pattern = p.getPattern() and
+          pattern = getAParameterInferenceNode(p) and
           p = c0.getParameter(_) and
           prefix1.isEmpty() and
           prefix2 = getClosureParameterTypePath(p) and
@@ -2731,6 +2791,9 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
               n1 = decl.getInitializer() and
               n2 = decl.getPattern()
             )
+            or
+            n1 = n2.(Argument).getValue() and
+            n1 != n2
           )
         }
 
@@ -3087,19 +3150,49 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
       private module InvocationMatchingInput implements MatchingWithEnvironmentInputSig {
         import InvocationTypeQualifierMatchingInput
 
-        class DeclarationPosition = int;
+        private newtype TDeclarationPosition =
+          TParameterPosition(ParameterPosition pos) { exists(any(Callable c).getParameter(pos)) } or
+          TReturnPosition()
 
-        class AccessPosition = DeclarationPosition;
+        class DeclarationPosition extends TDeclarationPosition {
+          ParameterPosition asParameterPosition() { this = TParameterPosition(result) }
 
-        bindingset[apos]
-        bindingset[dpos]
-        predicate accessDeclarationPositionMatch(AccessPosition apos, DeclarationPosition dpos) {
-          apos = dpos
+          predicate isReturnTypePosition() { this = TReturnPosition() }
+
+          string toString() {
+            result = this.asParameterPosition().toString()
+            or
+            this.isReturnTypePosition() and
+            result = "return"
+          }
         }
 
-        /** Gets the position used to represent the return type of an invocation. */
-        additional int getReturnPosition() {
-          result = min(int i | i = 0 or exists(any(Callable c).getParameter(i)) | i) - 1
+        private newtype TAccessPosition =
+          TArgumentPosition(ArgumentPosition pos) {
+            exists(any(Invocation i).getArgument(pos))
+            or
+            // Implicit arguments can match parameters without having an argument node.
+            parameterMatch(any(DeclarationPosition dpos).asParameterPosition(), pos)
+          } or
+          TReturnValuePosition()
+
+        class AccessPosition extends TAccessPosition {
+          ArgumentPosition asArgumentPosition() { this = TArgumentPosition(result) }
+
+          predicate isReturn() { this = TReturnValuePosition() }
+
+          string toString() {
+            result = this.asArgumentPosition().toString()
+            or
+            this.isReturn() and
+            result = "return"
+          }
+        }
+
+        predicate accessDeclarationPositionMatch(AccessPosition apos, DeclarationPosition dpos) {
+          parameterMatch(dpos.asParameterPosition(), apos.asArgumentPosition())
+          or
+          dpos = TReturnPosition() and apos = TReturnValuePosition()
         }
 
         private int getFirstTypeParameterPosition() {
@@ -3127,9 +3220,9 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
           }
 
           Type getDeclaredType(DeclarationPosition dpos, TypePath path) {
-            result = this.getParameter(dpos).getType().getTypeAt(path)
+            result = this.getParameter(dpos.asParameterPosition()).getType().getTypeAt(path)
             or
-            dpos = getReturnPosition() and
+            dpos.isReturnTypePosition() and
             result = getCallableReturnType(this, path)
           }
         }
@@ -3140,6 +3233,12 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
         }
 
         class AccessEnvironment = InvocationResolutionContext;
+
+        bindingset[result, e]
+        pragma[inline_late]
+        private ArgumentPosition asArgumentPosition(AccessPosition apos, AccessEnvironment e) {
+          result = apos.asArgumentPosition() and exists(e)
+        }
 
         class Access extends InvocationFinal {
           Type getTypeArgument(int pos, TypePath path) {
@@ -3156,12 +3255,12 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
           pragma[nomagic]
           private Type getInferredReturnType(AccessPosition apos, TypePath path) {
             result = inferInvocationTypeContextual(this, path) and
-            apos = getReturnPosition()
+            apos.isReturn()
           }
 
           bindingset[e]
           Type getInferredType(AccessEnvironment e, AccessPosition apos, TypePath path) {
-            result = inferInvocationArgumentType(this, e, apos, path)
+            result = inferInvocationArgumentType(this, e, asArgumentPosition(apos, e), path)
             or
             result = this.getInferredReturnType(apos, path) and
             exists(e)
@@ -3182,25 +3281,50 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
       Type inferInvocationTypeDefault(
         Invocation invocation, InvocationResolutionContext ctx, TypePath path
       ) {
-        result =
-          InvocationMatching::inferAccessType(invocation, ctx,
-            InvocationMatchingInput::getReturnPosition(), path)
+        exists(InvocationMatchingInput::AccessPosition apos |
+          result = InvocationMatching::inferAccessType(invocation, ctx, apos, path) and
+          apos.isReturn()
+        )
+      }
+
+      pragma[nomagic]
+      private predicate hasArgument(
+        Invocation invocation, InvocationResolutionContext ctx, ArgumentPosition pos,
+        InvocationMatchingInput::AccessPosition apos
+      ) {
+        exists(InvocationMatching::inferAccessType(invocation, ctx, apos, _)) and
+        pos = apos.asArgumentPosition()
+      }
+
+      pragma[nomagic]
+      private predicate hasArgumentWithUnknownType(
+        Invocation invocation, InvocationResolutionContext ctx,
+        InvocationMatchingInput::AccessPosition apos, ArgumentPosition pos
+      ) {
+        hasArgument(invocation, ctx, pos, apos) and
+        (
+          inferInvocationArgumentType(invocation, ctx, pos, _) instanceof UnknownType
+          or
+          allowContextualInference(invocation.getArgument(pos), _)
+        )
       }
 
       /**
-       * Gets the contextually inferred type of call argument `arg` at `path`. For more info,
-       * see the QL doc of `InputSig3::inferInvocationArgumentTypeContextual`.
+       * Gets the contextually inferred type at `path` of the argument of
+       * `invocation` at position `pos`. For more info, see the QL doc of
+       * `InputSig3::inferInvocationArgumentTypeContextual`.
        */
       pragma[nomagic]
       Type inferInvocationArgumentTypeContextualDefault(
-        Invocation invocation, InvocationResolutionContext ctx, int pos, Expr arg, TypePath path
+        Invocation invocation, InvocationResolutionContext ctx, ArgumentPosition pos, TypePath path
       ) {
-        arg = invocation.getArgument(pos) and
-        result = InvocationMatching::inferAccessType(invocation, ctx, pos, path) and
-        // `inferTypeContextualCand2` performs the proper check for contextual
-        // typing, but we can already rule out cases where arguments don't have
-        // an unknown type anywhere
-        ContextualTyping::hasUnknownType(arg)
+        exists(InvocationMatchingInput::AccessPosition apos |
+          result = InvocationMatching::inferAccessType(invocation, ctx, apos, path) and
+          // `inferTypeContextualCand2` performs the proper check for contextual
+          // typing, but we can already rule out cases where arguments don't have
+          // an unknown type anywhere
+          hasArgumentWithUnknownType(invocation, ctx, apos, pos)
+        )
       }
 
       /**
@@ -3410,7 +3534,7 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
             hasClosureParameterPseudoType(n, prefix, p) and
             hasTypeAtPrefix(n, prefix, path) and
             path = prefix.appendInverse(suffix) and
-            pattern = p.getPattern()
+            pattern = getAParameterInferenceNode(p)
           )
         }
 
@@ -3425,7 +3549,7 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
           // QL doc for `ClosureParameterPseudoType`.
           exists(Closure c, Parameter p | p = c.getParameter(_) |
             // step 1
-            n = p.getPattern() and
+            n = getAParameterInferenceNode(p) and
             path.isEmpty() and
             result.(ClosureParameterPseudoType).getParameter() = p
             or
@@ -3459,7 +3583,7 @@ module Make1<LocationSig Location, InputSig1<Location> Input1> {
             result instanceof UnknownType
             or
             // step 3
-            n = p.getPattern() and
+            n = getAParameterInferenceNode(p) and
             result = inferType(def, getClosureParameterTypePath(p).appendInverse(path)) and
             not (path.isEmpty() and result instanceof UnknownType)
           )

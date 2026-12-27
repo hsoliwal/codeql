@@ -2,6 +2,7 @@ private import unified
 private import AllDataFlow
 private import AllDataFlow as D
 private import codeql.dataflow.DataFlow
+private import codeql.unified.internal.ParameterEx
 private import codeql.util.Void
 private import codeql.util.Unit
 
@@ -15,9 +16,13 @@ module DataFlowInput implements InputSig<Location> {
 
   class ContentSet = D::ContentSet;
 
-  class ContentApprox = Content; // TODO
+  class ContentApprox = D::ContentApprox;
 
-  ContentApprox getContentApprox(Content c) { result = c } // TODO
+  ContentApprox getContentApprox(Content c) {
+    result = c
+    or
+    result.asNamedMember() = c.asField().getName()
+  }
 
   //
   // Parameter, argument, return, and out nodes and their positions/kinds
@@ -60,7 +65,10 @@ module DataFlowInput implements InputSig<Location> {
     predicate isStandardReturnValue() { any() }
   }
 
-  import ParameterPositions
+  import codeql.unified.internal.ParameterPositions
+
+  predicate parameterMatch = dataFlowParameterMatch/2;
+
   //
   // Calls and callables
   //
@@ -70,20 +78,15 @@ module DataFlowInput implements InputSig<Location> {
 
   DataFlowCallable nodeGetEnclosingCallable(Node node) { result = node.getEnclosingCallableEx() }
 
-  private predicate isParameterNodeImpl(Node p, DataFlowCallable c, ParameterPosition pos) {
-    exists(Parameter param |
-      p.asExpr() = param.getPattern() and
-      c.asSourceCallable() = param.getEnclosingCallable()
-    |
-      pos.asPositional() = param.getPositionalIndex()
-      or
-      pos.asNamed() = param.getExternalName()
+  private predicate isParameterNodeImpl(Node n, DataFlowCallable c, ParameterPosition pos) {
+    exists(ParameterEx p |
+      p = n.(BuilderNode).asParameterEx() and
+      c.asSourceCallable() = p.getCallable() and
+      pos = p.getPosition()
     )
     or
-    p.(BuilderNode).isImplicitParameter(c, pos)
-    or
-    FlowSummaryOutput::summaryParameterNode(getSummaryNode(p), pos) and
-    c = p.getEnclosingCallableEx()
+    FlowSummaryOutput::summaryParameterNode(getSummaryNode(n), pos) and
+    c = n.getEnclosingCallableEx()
   }
 
   class ParameterNode extends Node {
@@ -98,17 +101,17 @@ module DataFlowInput implements InputSig<Location> {
   private predicate isArgumentNodeImpl(Node n, DataFlowCall call, ArgumentPosition pos) {
     exists(Argument arg |
       n.asExpr() = arg.getValue() and
-      call.asExplicitCall().getAnArgument() = arg
-    |
-      pos.asPositional() = arg.getPositionalIndex()
-      or
-      pos.asNamed() = arg.getName()
+      pos = getArgumentPosition(call.getCallExpr(), arg)
     )
     or
     n.(BuilderNode).isImplicitArgument(call, pos, false)
     or
     n.(BuilderNode).isSetterValueArgument(call) and
-    pos.asPositional() = 0
+    (
+      if call.asSetterCall() instanceof CallExpr
+      then pos = setterValueArgumentPosition(true)
+      else pos = setterValueArgumentPosition(false)
+    )
     or
     exists(FlowSummaryOutput::SummaryNode callee |
       FlowSummaryOutput::summaryArgumentNode(callee, getSummaryNode(n), pos) and
@@ -270,7 +273,7 @@ module DataFlowInput implements InputSig<Location> {
   predicate isUnreachableInCall(NodeRegion nr, DataFlowCall call) { none() } // TODO
 
   predicate allowParameterReturnInSelf(ParameterNode p) {
-    p.isReceiverParameter(_)
+    p.(BuilderNode).asParameterEx().isImplicitReceiverParameter(_)
     or
     captureSsaAllowParameterReturnInSelf(p)
     or

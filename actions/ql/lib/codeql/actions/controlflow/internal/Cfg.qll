@@ -204,6 +204,10 @@ module CfgImpl {
       ContinueStmt() { none() }
     }
 
+    class FallthroughStmt extends Stmt {
+      FallthroughStmt() { none() }
+    }
+
     class GotoStmt extends Stmt {
       GotoStmt() { none() }
     }
@@ -334,6 +338,28 @@ module CfgImpl {
       BooleanLiteral() { none() }
 
       boolean getValue() { none() }
+    }
+
+    class Pattern extends AstNode {
+      Pattern() { none() }
+    }
+
+    class AndPattern extends Pattern {
+      AndPattern() { none() }
+    }
+
+    class OrPattern extends Pattern {
+      OrPattern() { none() }
+    }
+
+    class NotPattern extends Pattern {
+      NotPattern() { none() }
+
+      Pattern getNegatedPattern() { none() }
+    }
+
+    class BindingPattern extends Pattern {
+      BindingPattern() { none() }
     }
 
     class PatternMatchExpr extends Expr {

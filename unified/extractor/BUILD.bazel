@@ -22,8 +22,9 @@ codeql_rust_binary(
     deps = all_crate_deps(
         normal = True,
     ) + [
-        "//shared/tree-sitter-extractor",
-        "//shared/yeast",
+        "//crates/extractor-common",
+        "//crates/tree-sitter-extractor",
+        "//crates/yeast",
         "//unified/swift-syntax-rs:swift_syntax_rs",
     ],
 )
@@ -68,8 +69,9 @@ _TESTS = {
         deps = all_crate_deps(
             normal = True,
         ) + [
-            "//shared/tree-sitter-extractor",
-            "//shared/yeast",
+            "//crates/extractor-common",
+            "//crates/tree-sitter-extractor",
+            "//crates/yeast",
             "//unified/swift-syntax-rs:swift_syntax_rs",
         ],
     )

@@ -26,6 +26,14 @@ private module GuardsInput implements
 
   class Expr = G::Expr;
 
+  predicate nodeIsAfterValue(CfgImpl::Cfg::ControlFlowNode node, Expr e, ConditionalSuccessor s) {
+    node.isAfterValue(e, s)
+  }
+
+  predicate isAdditionalOuterPatternMatch(CfgImpl::Cfg::ControlFlowNode node, AstNode n) {
+    node.isAdditionalOuterPatternMatch(n)
+  }
+
   private newtype TConstantValue = TStringValue(string s) { s = any(G::Expr e).getStringValue() }
 
   class ConstantValue extends TConstantValue {
@@ -93,64 +101,39 @@ private module GuardsInput implements
   class Case extends AstNode {
     G::ExpressionSwitchStmt switch;
 
-    Case() {
-      exists(switch.getExpr()) and
-      this = switch.getACase()
-      or
-      not exists(switch.getExpr()) and
-      (
-        this = switch.getANonDefaultCase().getAnExpr()
-        or
-        this = switch.getDefault()
-      )
-    }
+    Case() { this = switch.getACase() }
 
-    Expr getSwitchExpr() {
-      result = switch.getExpr()
-      or
-      not exists(switch.getExpr()) and result = this
-    }
+    Expr getSwitchExpr() { result = switch.getExpr() }
 
-    predicate isDefaultCase() { this = switch.getDefault() }
+    AstNode getAPattern() { result = this.(G::CaseClause).getAnExpr() }
+  }
 
-    ConstantExpr asConstantCase() {
-      exists(G::CaseClause cc |
-        this = cc and
-        cc.getNumExpr() = 1 and
-        result = cc.getExpr(0)
-      )
-    }
+  class Pattern extends AstNode {
+    Pattern() { none() }
 
-    predicate matchEdge(CfgImpl::Cfg::BasicBlock bb1, CfgImpl::Cfg::BasicBlock bb2) {
-      exists(Expr caseExpr |
-        caseExpr = this.(G::CaseClause).getAnExpr()
-        or
-        caseExpr = this
-      |
-        caseExpressionBranch(caseExpr, bb1,
-          any(MatchingSuccessor successor |
-            bb1.getASuccessor(successor) = bb2 and successor.getValue() = true
-          ))
-      )
-    }
+    Pattern getASubPattern() { none() }
+  }
 
-    predicate nonMatchEdge(CfgImpl::Cfg::BasicBlock bb1, CfgImpl::Cfg::BasicBlock bb2) {
-      exists(G::CaseClause cc, int last, Expr caseExpr |
-        cc = this and
-        last = max(int i | exists(cc.getExpr(i))) and
-        caseExpr = cc.getExpr(last)
-      |
-        caseExpressionBranch(caseExpr, bb1,
-          any(MatchingSuccessor successor |
-            bb1.getASuccessor(successor) = bb2 and successor.getValue() = false
-          ))
-      )
-      or
-      caseExpressionBranch(this, bb1,
-        any(MatchingSuccessor successor |
-          bb1.getASuccessor(successor) = bb2 and successor.getValue() = false
-        ))
-    }
+  class AndPattern extends Pattern {
+    AndPattern() { none() }
+  }
+
+  class OrPattern extends Pattern {
+    OrPattern() { none() }
+  }
+
+  class NotPattern extends Pattern {
+    NotPattern() { none() }
+
+    Pattern getNegatedPattern() { none() }
+  }
+
+  class PatternMatchExpr extends Expr {
+    PatternMatchExpr() { none() }
+
+    Expr getExpr() { none() }
+
+    AstNode getPattern() { none() }
   }
 
   additional predicate caseExpressionBranch(
@@ -161,20 +144,6 @@ private module GuardsInput implements
       caseExpr = cc.getAnExpr() and
       bb.getLastNode() = caseExpr.getControlFlowNode() and
       exists(bb.getASuccessor(successor))
-    )
-  }
-
-  predicate equalityBranchEdge(
-    Expr left, Expr right, CfgImpl::Cfg::BasicBlock bb1, CfgImpl::Cfg::BasicBlock bb2, boolean equal
-  ) {
-    exists(G::CaseClause cc, G::ExpressionSwitchStmt switch |
-      cc = switch.getACase() and
-      left = switch.getExpr() and
-      right = cc.getAnExpr() and
-      caseExpressionBranch(right, bb1,
-        any(MatchingSuccessor successor |
-          bb1.getASuccessor(successor) = bb2 and successor.getValue() = equal
-        ))
     )
   }
 
@@ -543,30 +512,61 @@ overlay[caller?]
 pragma[inline]
 predicate guardEnsures(Expr e, boolean b, BasicBlock bb) { e.(Guard).controls(bb, b) }
 
-/** Holds if `guard` evaluating to `branch` ensures that `i = j` holds. */
-predicate guardEnsuresEq(Guard guard, boolean branch, DataFlow::Node i, DataFlow::Node j) {
-  guard.isEquality(i.asExpr(), j.asExpr(), branch)
+/**
+ * DEPRECATED: Use `guardValueEnsuresEq` with a `GuardValue` and `Guard.valueControls` instead.
+ *
+ * Holds if `guard` evaluating to `branch` ensures that `i = j` holds.
+ */
+deprecated predicate guardEnsuresEq(Guard guard, boolean branch, DataFlow::Node i, DataFlow::Node j) {
+  guardValueEnsuresEq(guard, any(GuardValue value | value.asBooleanValue() = branch), i, j)
 }
 
-/** Holds if `guard` evaluating to `branch` ensures that `i != j` holds. */
-predicate guardEnsuresNeq(Guard guard, boolean branch, DataFlow::Node i, DataFlow::Node j) {
-  exists(boolean eqval |
+/** Holds if `guard` evaluating to `value` ensures that `i = j` holds. */
+predicate guardValueEnsuresEq(Guard guard, GuardValue value, DataFlow::Node i, DataFlow::Node j) {
+  guard.isEquality(i.asExpr(), j.asExpr(), value)
+}
+
+/**
+ * DEPRECATED: Use `guardValueEnsuresNeq` with a `GuardValue` and `Guard.valueControls` instead.
+ *
+ * Holds if `guard` evaluating to `branch` ensures that `i != j` holds.
+ */
+deprecated predicate guardEnsuresNeq(Guard guard, boolean branch, DataFlow::Node i, DataFlow::Node j) {
+  guardValueEnsuresNeq(guard, any(GuardValue value | value.asBooleanValue() = branch), i, j)
+}
+
+/** Holds if `guard` evaluating to `value` ensures that `i != j` holds. */
+predicate guardValueEnsuresNeq(Guard guard, GuardValue value, DataFlow::Node i, DataFlow::Node j) {
+  exists(GuardValue eqval |
     guard.isEquality(i.asExpr(), j.asExpr(), eqval) and
-    branch = eqval.booleanNot()
+    value = eqval.getDualValue()
   )
 }
 
 /**
+ * DEPRECATED: Use `guardValueEnsuresLeq` with a `GuardValue` and `Guard.valueControls` instead.
+ *
  * Holds if `guard` evaluating to `branch` ensures that `lesser <= greater + bias`
  * holds.
  */
-predicate guardEnsuresLeq(
+deprecated predicate guardEnsuresLeq(
   Guard guard, boolean branch, DataFlow::Node lesser, DataFlow::Node greater, int bias
+) {
+  guardValueEnsuresLeq(guard, any(GuardValue value | value.asBooleanValue() = branch), lesser,
+    greater, bias)
+}
+
+/**
+ * Holds if `guard` evaluating to `value` ensures that `lesser <= greater + bias`
+ * holds.
+ */
+predicate guardValueEnsuresLeq(
+  Guard guard, GuardValue value, DataFlow::Node lesser, DataFlow::Node greater, int bias
 ) {
   exists(DataFlow::RelationalComparisonNode rel |
     guard = rel.asExpr() and
-    rel.leq(branch, lesser, greater, bias)
+    rel.leq(value.asBooleanValue(), lesser, greater, bias)
   )
   or
-  guardEnsuresEq(guard, branch, lesser, greater) and bias = 0
+  guardValueEnsuresEq(guard, value, lesser, greater) and bias = 0
 }

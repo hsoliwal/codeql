@@ -7,6 +7,7 @@ module;
 private import unified
 private import unified as U
 private import codeql.namebinding.LocalNameBinding
+private import codeql.unified.internal.AstPlugin
 private import codeql.unified.internal.NameBindingPlugin
 private import codeql.unified.internal.StaticNameBinding
 
@@ -61,9 +62,11 @@ private module LocalNameBindingInput implements LocalNameBindingInputSig<Locatio
             child = stmt.(GuardIfStmt).getElse() and
             i2 = -1 // place before condition so its variables are not seen
             or
-            not stmt instanceof GuardIfStmt and
+            // Include the statements themselves. Guard statements must also be included, as
+            // `getChild` would otherwise add them with their original index, which may
+            // clash with the indices assigned here.
             child = stmt and
-            i2 = 0
+            i2 = -2
           )
         |
           child order by i1, i2
@@ -303,9 +306,26 @@ private module LocalNameBindingInput implements LocalNameBindingInputSig<Locatio
     result = getEnclosingOrPattern(identifier)
   }
 
+  /** Holds if `pattern` introduces a name visible to local lookup in `scope`. */
+  additional predicate localBindingContext(AstNode pattern, AstNode scope) {
+    exists(AstNode declaration |
+      bindingContext(pattern, scope, declaration) and
+      // Generic parameters take precedence over same-named type aliases in the class body.
+      // Aliases in extensions are resolved through the extended type after local name binding.
+      // Keep aliases in bindingContext so qualified lookup can still find them.
+      not exists(ClassLikeDeclaration cls, TypeAliasDeclaration alias |
+        declaration = alias and
+        alias = cls.getAMember()
+      |
+        exists(cls.getExtensionTarget()) or
+        alias.getName() = cls.getATypeParameter().getName()
+      )
+    )
+  }
+
   predicate declInScope(AstNode definingNode, string name, AstNode scope) {
     exists(AstNode pattern |
-      bindingContext(pattern, scope, _) and
+      localBindingContext(pattern, scope) and
       pattern.(Identifier).getValue() = name and
       (
         definingNode = getEnclosingOrPatternFromIdentifier(pattern)
@@ -325,14 +345,25 @@ private module LocalNameBindingInput implements LocalNameBindingInputSig<Locatio
       scope = callable
     )
     or
+    isLocalVariable = true and
+    name = getImplicitFunctionExprParamName(scope, _)
+    or
     exists(ClassLikeDeclaration cls |
       isLocalVariable = false and
       name = any(NameBindingPlugin p).getStaticSelfName(cls) and
       scope = cls
     )
+    or
+    // A reference to an alias's own name in its RHS cannot refer to the alias itself.
+    isLocalVariable = false and name = getImplicitAliasName(scope)
   }
 
   predicate implicitDeclInScope(string name, AstNode scope) { implicitDeclInScope(name, scope, _) }
+
+  predicate lookupStartsAt(AstNode n, AstNode scope) {
+    // A bare identifier can itself be the RHS scope.
+    n = scope and n.(PotentialLocalNameAccess).getName() = getImplicitAliasName(scope)
+  }
 
   predicate accessCand(AstNode n, string name) {
     n.(PotentialLocalNameAccess).getName() = name and not n instanceof NameBinding
@@ -349,14 +380,27 @@ private module LocalNameBindingInput implements LocalNameBindingInputSig<Locatio
   }
 }
 
+private string getImplicitAliasName(AstNode rhs) {
+  exists(TypeAliasDeclaration alias |
+    rhs = alias.getType() and
+    result = alias.getName() and
+    not alias.getATypeParameter().getName() = result
+  )
+}
+
 predicate bindingContext = LocalNameBindingInput::bindingContext/3;
 
 module LocalNameBindingOutput = LocalNameBinding<Location, LocalNameBindingInput>;
 
+/** Gets the alias whose RHS implicitly binds `local`. */
+TypeAliasDeclaration getRhsAlias(LocalNameBindingOutput::ImplicitLocal local) {
+  local.hasNameAndScope(_, result.getType())
+}
+
 private LocalNameBindingOutput::Local resolveId(AstNode n) {
-  // For names in binding position, always resolve to the scope set by the bindingContext predicate
+  // For local names in binding position, resolve to the scope where they are declared.
   exists(AstNode scope |
-    bindingContext(n, scope, _) and
+    LocalNameBindingInput::localBindingContext(n, scope) and
     result.hasNameAndScope(n.(Identifier).getValue(), scope)
   )
   or
@@ -395,7 +439,7 @@ module Public {
     /** Gets the name being declared. */
     string getName() { result = this.getValue() }
 
-    /** Gets the representative for the local name introduced by this declaration. */
+    /** Gets the representative for the local name introduced by this declaration, if any. */
     LocalName getLocalName() { result = resolveId(this) }
   }
 
@@ -415,6 +459,9 @@ module Public {
      * Holds if this local variable represents an implicit receiver parameter of the given callable.
      */
     abstract predicate isImplicitReceiverParameter(Callable c);
+
+    /** Holds if this local variable represents implicit parameter `n` of `fe`. */
+    abstract predicate isImplicitFunctionExprParameter(FunctionExpr fe, int n);
   }
 
   private class ExplicitLocalVariable extends LocalVariableImpl {
@@ -438,6 +485,8 @@ module Public {
     override Callable getDeclaringCallable() { result = this.getABinding().getEnclosingCallable() }
 
     override predicate isImplicitReceiverParameter(Callable c) { none() }
+
+    override predicate isImplicitFunctionExprParameter(FunctionExpr fe, int n) { none() }
   }
 
   private class ImplicitLocalVariable extends LocalVariableImpl instanceof LocalNameBindingOutput::ImplicitLocal
@@ -461,6 +510,11 @@ module Public {
     override predicate isImplicitReceiverParameter(Callable c) {
       name = any(NameBindingPlugin p).getImplicitReceiverParameterName(scope) and
       scope = c
+    }
+
+    override predicate isImplicitFunctionExprParameter(FunctionExpr fe, int n) {
+      scope = fe and
+      name = getImplicitFunctionExprParamName(fe, n)
     }
   }
 
