@@ -7,15 +7,16 @@
 
 resolver = "2"
 members = [
-    "shared/tree-sitter-extractor",
-    "shared/yeast",
-    "shared/yeast-macros",
-    "shared/yeast-schema",
+    "crates/extractor-common",
+    "crates/tree-sitter-extractor",
+    "crates/yeast",
+    "crates/yeast-macros",
+    "crates/yeast-schema",
+    "python/extractor/yeast-python",
     "ruby/extractor",
     "unified/extractor",
     "unified/swift-syntax-rs",
     "rust/extractor",
-    "rust/extractor/macros",
     "rust/ast-generator",
     "rust/autobuild",
     "cpp/extractor/bmn",
@@ -29,6 +30,9 @@ exclude = [
     "rust/ql/test",
     "rust/ql/integration-tests",
 ]
+
+[workspace.package]
+edition = "2024"
 
 [workspace.lints.rust]
 redundant_imports = "warn"

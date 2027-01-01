@@ -9,10 +9,52 @@ private import AstPlugin
 private import codeql.files.FileSystem
 private import codeql.unified.internal.NameBinding as NameBinding
 private import codeql.unified.internal.typeinference.TypeMention as TypeMention
+private import codeql.unified.internal.ControlFlowGraph::Public
 
 module Unified {
   private import Ast::Unified as G
   import G
+
+  /**
+   * Gets a qualified name derived locally from the AST of the given expression.
+   *
+   * Has results for `Identifier`, `MemberAccessExpr`, and `GenericTypeExpr`.
+   */
+  string getQualifiedNameFromExpr(Expr expr) {
+    result = expr.(Identifier).getValue()
+    or
+    expr =
+      any(MemberAccessExpr access |
+        result = getQualifiedNameFromExpr(access.getBase()) + "." + access.getMemberName()
+      )
+    or
+    exists(GenericTypeExpr generic |
+      expr = generic and
+      result = getQualifiedNameFromExpr(generic.getBase())
+    )
+  }
+
+  /**
+   * Gets a simple, unqualified name of the entity referenced by the given expression.
+   *
+   * Has results for `Identifier`, `MemberAccessExpr`, and `GenericTypeExpr`.
+   */
+  string getSimpleNameFromExpr(Expr e) {
+    result = e.(Identifier).getValue()
+    or
+    result = e.(MemberAccessExpr).getMemberName()
+    or
+    result = getSimpleNameFromExpr(e.(GenericTypeExpr).getBase())
+  }
+
+  private string getExpandedTypeReferenceName(Expr expr) {
+    exists(TypeAliasDeclaration alias | NameBinding::getTypeFromRef(expr) = alias.getNameNode() |
+      result = getExpandedTypeReferenceName(alias.getType())
+    )
+    or
+    not exists(TypeAliasDeclaration alias | NameBinding::getTypeFromRef(expr) = alias.getNameNode()) and
+    result = getQualifiedNameFromExpr(expr)
+  }
 
   /** The base class for all AST nodes. */
   class AstNode extends G::AstNode {
@@ -114,17 +156,7 @@ module Unified {
   /** An expression */
   class Expr extends G::Expr {
     /** Gets the string value of this expression, if it is a known string constant. */
-    string getStringValue() {
-      // TODO: we'll want to cook the string literals extractor-side, but for now
-      // just strip the quotes here and ignore escape sequences.
-      exists(string text | text = this.(StringLiteral).getValue() |
-        result = text.regexpCapture("\"(.*)\"", 1)
-        or
-        // Constant-segments of string interpolations are represented as string literals, but their raw text does not have quotes
-        not exists(text.regexpCapture("\"(.*)\"", 1)) and
-        result = text
-      )
-    }
+    string getStringValue() { result = this.(StringLiteral).getValue() }
 
     /** Gets the immediately-enclosing expression, skipping over intermediate sub-nodes like `Argument`, and without crossing a function boundary. */
     Expr getEnclosingExpr() {
@@ -133,6 +165,32 @@ module Unified {
       or
       result = this.getParent().(Argument).getParent()
     }
+
+    /** Gets the `ControlFlowNode` corresponding to this expression. */
+    ControlFlowNode getControlFlowNode() { result.injects(this) }
+
+    /** Gets the basic block containing this expression. */
+    BasicBlock getBasicBlock() { result = this.getControlFlowNode().getBasicBlock() }
+  }
+
+  /** An integer literal, such as `42` or `0xFF`. */
+  class IntLiteral extends G::IntLiteral {
+    /** Gets the interpreted value of this literal, if it fits in a QL `int`. */
+    int getIntValue() { result = this.getValue().toInt() }
+
+    override string toString() { result = this.getRawText() }
+  }
+
+  /** A floating-point literal, such as `1.25` or `1e3`. */
+  class FloatLiteral extends G::FloatLiteral {
+    /** Gets the interpreted value of this literal as a QL `float`. */
+    float getFloatValue() { result = this.getValue().toFloat() }
+
+    override string toString() { result = this.getRawText() }
+  }
+
+  class StringLiteral extends G::StringLiteral {
+    override string toString() { result = this.getRawText() }
   }
 
   class AccessorDeclaration extends G::AccessorDeclaration {
@@ -142,7 +200,7 @@ module Unified {
 
   class Argument extends G::Argument {
     /** Gets the name of this argument. */
-    string getName() { result = this.getNameNode().getValue() }
+    string getName() { result = this.getNameNode().getValue() and result != "_" }
 
     /** Holds if this is a positional argument. */
     predicate isPositional() { not exists(this.getName()) }
@@ -223,13 +281,57 @@ module Unified {
     string getQualifiedName(Member m) {
       result = getQualifiedName(getDeclaringClass(m)) + "." + m.getNameOrFallback()
       or
+      exists(ClassLikeDeclaration nested, ClassLikeDeclaration extension |
+        m = nested and
+        nested = extension.getAMember() and
+        not exists(getDeclaringClass(m))
+      |
+        result =
+          getExpandedTypeReferenceName(extension.getExtensionTarget()) + "." +
+            nested.getNameOrFallback()
+      )
+      or
       not exists(getDeclaringClass(m)) and
+      not exists(ClassLikeDeclaration nested, ClassLikeDeclaration extension |
+        nested = m and
+        nested = extension.getAMember() and
+        exists(getExpandedTypeReferenceName(extension.getExtensionTarget()))
+      ) and
+      result = m.getNameOrFallback()
+    }
+  }
+
+  private module QualifiedNameForToString<getDeclaringClassSig/1 getDeclaringClass> {
+    string getQualifiedName(Member m) {
+      result = getQualifiedName(getDeclaringClass(m)) + "." + m.getNameOrFallback()
+      or
+      exists(ClassLikeDeclaration nested, ClassLikeDeclaration extension |
+        m = nested and
+        nested = extension.getAMember() and
+        not exists(getDeclaringClass(m))
+      |
+        result =
+          getQualifiedNameFromExpr(extension.getExtensionTarget()) + "." +
+            nested.getNameOrFallback()
+      )
+      or
+      not exists(getDeclaringClass(m)) and
+      not exists(ClassLikeDeclaration nested, ClassLikeDeclaration extension |
+        nested = m and
+        nested = extension.getAMember() and
+        exists(getQualifiedNameFromExpr(extension.getExtensionTarget()))
+      ) and
       result = m.getNameOrFallback()
     }
   }
 
   private ClassLikeDeclaration getParentClass(Member m) {
-    result.getAMemberIncludingExtensions() = m
+    exists(ClassLikeDeclaration cls | cls.getAMember() = m |
+      not exists(cls.getExtensionTarget()) and
+      result = cls
+      or
+      result = NameBinding::getExtendedDeclaration(cls)
+    )
   }
 
   private ClassLikeDeclaration getEnclosingClass(Member m) { result.getAMember() = m }
@@ -239,7 +341,7 @@ module Unified {
    * it suitable for use in `toString` predicates.
    */
   private predicate getQualifiedNameForToString =
-    QualifiedName<getEnclosingClass/1>::getQualifiedName/1;
+    QualifiedNameForToString<getEnclosingClass/1>::getQualifiedName/1;
 
   class ClassLikeDeclaration extends G::ClassLikeDeclaration {
     /** Gets the name of this declaration. */
@@ -252,6 +354,12 @@ module Unified {
     }
 
     /**
+     * Gets the class-like element declared by this declaration, or extended by it if
+     * this is an extension.
+     */
+    U::ClassLikeElement getClassLikeElement() { this = result.getADeclaration() }
+
+    /**
      * Gets the target of this extension class, or this class itself if it is not an extension.
      */
     pragma[nomagic]
@@ -259,20 +367,7 @@ module Unified {
       not exists(this.getExtensionTarget()) and
       result = this
       or
-      exists(NameBinding::NamespaceNode ns |
-        ns.isStaticMemberNamespace(result) and
-        ns.getAnExtension().isStaticMemberNamespace(this)
-      )
-    }
-
-    /**
-     * Gets a member of this class, including members from extensions.
-     */
-    Member getAMemberIncludingExtensions() {
-      exists(ClassLikeDeclaration cls |
-        this = cls.resolve() and
-        result = cls.getAMember()
-      )
+      result = NameBinding::getExtendedDeclaration(this)
     }
 
     override string toString() {
@@ -425,6 +520,17 @@ module Unified {
       )
     }
 
+    /**
+     * Gets the simple, unqualified name of the expression being called, regardless of what
+     * callable it resolves to.
+     *
+     * For example:
+     * - `foo.bar()` -> `bar`
+     * - `Array()` -> `Array`
+     * - `Array.init()` -> `init`
+     */
+    string getCalleeName() { result = getSimpleNameFromExpr(this.getCallee()) }
+
     /** Gets the number of arguments passed to this call, not counting implicit arguments like receiver. */
     int getNumberOfArguments() { result = count(this.getAnArgument()) }
 
@@ -436,8 +542,27 @@ module Unified {
 
   /** A function expression. */
   class FunctionExpr extends G::FunctionExpr {
-    /** Gets the number of parameters of this function. */
-    int getNumberOfParameters() { result = count(this.getAParameter()) }
+    /**
+     * Gets the number of implicit positional parameters of this function.
+     *
+     * These are parameters that are not declared, but are inferred from
+     * occurrences in this function's body such as Swift's `$0`, `$1`, `$2`, ...
+     */
+    int getNumberOfImplicitParameters() {
+      result = max(int n | exists(getImplicitFunctionExprParamName(this, n)) | n) + 1
+      or
+      not exists(getImplicitFunctionExprParamName(this, _)) and
+      result = 0
+    }
+
+    /** Gets the number of explicit or implicit parameters of this function. */
+    int getNumberOfParameters() {
+      this.getNumberOfImplicitParameters() > 0 and
+      result = this.getNumberOfImplicitParameters()
+      or
+      this.getNumberOfImplicitParameters() = 0 and
+      result = count(this.getAParameter())
+    }
   }
 
   class ArrayLiteral extends G::ArrayLiteral {
@@ -473,6 +598,26 @@ module Unified {
    */
   final class SetterDeclaration extends AccessorDeclaration {
     SetterDeclaration() { this.getAccessorKind().getValue() = "set" }
+  }
+
+  /**
+   * A function declaration with a parameter whose external name is the reserved name `#newValue`,
+   * representing a setter that is invoked via call syntax when a call appears as an assignment
+   * target or is otherwise updated in place. Such a call to `foo` invokes the setter method named
+   * `foo`, rather than the ordinary method `foo`, passing the new value as the `#newValue` argument.
+   *
+   * For example, the setter of a Swift subscript declaration:
+   * ```swift
+   * subscript(i: Int) -> String {
+   *   get { "42" }
+   *   set { print(newValue) } // setter method declaration, with parameters `i` and `newValue`
+   * }
+   * ```
+   */
+  final class SetterMethodDeclaration extends FunctionDeclaration {
+    SetterMethodDeclaration() {
+      this.getAParameter().getExternalNameNode().getValue() = "#newValue"
+    }
   }
 
   /** An `if` statement or conditional expression. */

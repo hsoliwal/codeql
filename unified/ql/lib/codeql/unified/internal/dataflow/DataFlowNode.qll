@@ -2,6 +2,7 @@ private import unified
 private import AllDataFlow
 private import codeql.unified.internal.ExprPositions
 private import codeql.unified.internal.LocalNameBinding
+private import codeql.unified.internal.ParameterEx
 private import codeql.util.Boolean
 
 private predicate hasIncomingValueAtCfgNode(Expr expr, ControlFlowNode cfgNode) {
@@ -101,7 +102,11 @@ predicate performsVariableAccess(
   or
   exists(Callable callable |
     repr = callable and
-    var = getImplicitReceiverVariable(callable) and
+    (
+      var = getImplicitReceiverVariable(callable)
+      or
+      var.isImplicitFunctionExprParameter(callable, _)
+    ) and
     kind.isWrite() and
     cfgNode.(ControlFlow::EntryNode).getEnclosingCallable() = callable
   )
@@ -118,9 +123,7 @@ newtype TDataFlowNode =
     not exists(callable.asSummarizedCallable()) // represented by TSummaryNode
   } or
   TCallableNode(DataFlowCallable callable) or
-  TImplicitParameterNode(DataFlowCallable callable, ImplicitParameterPosition pos) {
-    not exists(callable.asSummarizedCallable()) // represented by TSummaryNode
-  } or
+  TParameterExNode(ParameterEx p) { exists(toDataFlowCallable(p.getCallable())) } or
   TImplicitArgumentNode(DataFlowCall call, ImplicitArgumentPosition pos, Boolean isPost) {
     not call.isSummaryCall(_, _) // represented by TSummaryNode
   } or
@@ -130,7 +133,7 @@ newtype TDataFlowNode =
 
 class TDataFlowNodeStage1 =
   TValueNode or TStrictlyIncomingValue or TExprPostUpdateNode or TLocalVariableRefNode or
-      TReturnNode or TCallableNode or TImplicitParameterNode or TImplicitArgumentNode;
+      TReturnNode or TCallableNode or TParameterExNode or TImplicitArgumentNode;
 
 class TDataFlowNodeStage2 = TDataFlowNodeStage1 or TLocalSsaNode;
 
@@ -204,24 +207,12 @@ class BuilderNode extends TDataFlowNodeStage1 {
    */
   predicate isReturnNodeEx(DataFlowCallable callable) { this = TReturnNode(callable) }
 
-  /** Holds if this node represents an implicit parameter of `callable`. */
-  predicate isImplicitParameter(DataFlowCallable callable, ImplicitParameterPosition pos) {
-    this = TImplicitParameterNode(callable, pos)
-  }
+  /** Gets the `ParameterEx` associated with this node, if any. */
+  ParameterEx asParameterEx() { this = TParameterExNode(result) }
 
   /** Holds if this node represents an implicit argument to `call` (or its post-update). */
   predicate isImplicitArgument(DataFlowCall call, ImplicitArgumentPosition pos, boolean isPost) {
     this = TImplicitArgumentNode(call, pos, isPost)
-  }
-
-  /**
-   * Holds if this represents the receiver passed to the given callable.
-   *
-   * Note that for non-methods and closures that capture the receiver from the enclosing method,
-   * this node still exists but will typically not flow anywhere.
-   */
-  predicate isReceiverParameter(Callable callable) {
-    this.isImplicitParameter(toDataFlowCallable(callable), any(ParameterPosition p | p.isReceiver()))
   }
 
   /** Holds if this node represents the receiver argument passed to `call`. */
@@ -308,12 +299,12 @@ class BuilderNode extends TDataFlowNodeStage1 {
       result = "[variable " + kind + "] " + v.toString()
     )
     or
+    exists(ParameterEx p |
+      this = TParameterExNode(p) and
+      result = p.toString()
+    )
+    or
     exists(DataFlowCallable callable |
-      exists(ParameterPosition pos |
-        this.isImplicitParameter(callable, pos) and
-        result = "[" + pos + " param] " + callable.toString()
-      )
-      or
       this.isCallableEx(callable) and
       result = "[callable] " + callable.toString()
     )
@@ -325,10 +316,10 @@ class BuilderNode extends TDataFlowNodeStage1 {
     or
     exists(DataFlowCall call, ArgumentPosition pos |
       this.isImplicitArgument(call, pos, false) and
-      result = "[" + pos + " arg] " + call.toString()
+      result = "[" + pos.getModelOperand() + " arg] " + call.toString()
       or
       this.isImplicitArgument(call, pos, true) and
-      result = "[" + pos + " post] " + call.toString()
+      result = "[" + pos.getModelOperand() + " post] " + call.toString()
     )
   }
 
@@ -341,11 +332,13 @@ class BuilderNode extends TDataFlowNodeStage1 {
       result = repr.getLocation()
     )
     or
+    exists(ParameterEx p |
+      this = TParameterExNode(p) and
+      result = p.getLocation()
+    )
+    or
     exists(DataFlowCallable callable |
-      this.isImplicitParameter(callable, _)
-      or
-      this.isCallableEx(callable)
-    |
+      this.isCallableEx(callable) and
       result = callable.getLocation()
     )
     or
@@ -384,10 +377,9 @@ class BuilderNode extends TDataFlowNodeStage1 {
         performsVariableAccess(repr, var, kind, cfgNode)
       )
       or
+      cfgNode = this.asParameterEx().getControlFlowNode()
+      or
       exists(DataFlowCallable callable |
-        this.isImplicitParameter(callable, _) and
-        cfgNode.(ControlFlow::EntryNode).getEnclosingCallable() = callable.asSourceCallable()
-        or
         this.isCallableEx(callable) and
         cfgNode.injects(callable.asSourceCallable())
       )
@@ -494,7 +486,7 @@ class Node extends TDataFlowNode {
    * this node still exists but will typically not flow anywhere.
    */
   predicate isReceiverParameter(Callable callable) {
-    this.(BuilderNode).isReceiverParameter(callable)
+    this.(BuilderNode).asParameterEx().isImplicitReceiverParameter(callable)
   }
 
   /** Holds if this node represents the receiver argument passed to `call`. */
@@ -565,7 +557,7 @@ class Node extends TDataFlowNode {
       result.asSourceCallable() = node.getEnclosingCallable()
     )
     or
-    this.(BuilderNode).isImplicitParameter(result, _)
+    result.asSourceCallable() = this.(BuilderNode).asParameterEx().getCallable()
     or
     exists(DataFlowCall call |
       this.(BuilderNode).isImplicitArgument(call, _, _) and

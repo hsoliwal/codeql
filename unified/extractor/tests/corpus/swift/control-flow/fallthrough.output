@@ -100,10 +100,13 @@ top_level source="⟨body⟩"
                   value: identifier "x" source="x"
                   case:
                     switch_case source="case ⟨pattern⟩:\n    ⟨body⟩"
-                      pattern: int_literal "1" source="1"
+                      pattern:
+                        int_literal source="⟨raw_text⟩"
+                          raw_text: String "1" source="1"
+                          value: String "1" source=""
                       body:
                         block source="⟨stmt⟩"
-                          stmt: unsupported_node "fallthrough" source="fallthrough"
+                          stmt: fallthrough_stmt "fallthrough" source="fallthrough"
                     switch_case source="default:\n    ⟨body⟩"
                       body:
                         block source="⟨stmt⟩"

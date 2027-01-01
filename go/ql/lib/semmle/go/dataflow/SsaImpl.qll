@@ -125,7 +125,9 @@ private module Internal {
     }
 
     cached
-    predicate ssaCachedStageRevRef() { Ssa::ssaCachedStageRevRef1() }
+    predicate ssaCachedStageRevRef() {
+      SsaImpl2::ssaCachedStageRevRef1() and DataFlowIntegrationImpl::ssaCachedStageRevRef2()
+    }
   }
 }
 
@@ -155,7 +157,51 @@ private module PublicSsaInput implements Impl::SsaInputSig {
   predicate explicitRead(Expr e, SsaSourceVariable v) { IR::evalExprInstruction(e).reads(v) }
 }
 
-module Ssa = Impl::MakeSsa<PublicSsaInput>;
+module SsaImpl2 = Impl::MakeSsa<PublicSsaInput>;
+
+module Ssa = SsaImpl2::Ssa;
+
+private module DataFlowIntegrationInput implements Impl::DataFlowIntegrationInputSig {
+  private import codeql.util.Void
+
+  predicate ssaDefHasSource(Impl::WriteDefinition def) { def instanceof Ssa::SsaExplicitWrite }
+
+  predicate allowFlowIntoUncertainDef(Impl::UncertainWriteDefinition def) { any() }
+
+  // Keep Go's field-sensitive barrier guards rather than adding definition-level barriers.
+  class GuardValue = Void;
+
+  class Guard extends Void {
+    string toString() { none() }
+
+    predicate hasValueBranchEdge(BasicBlock bb1, BasicBlock bb2, GuardValue val) { none() }
+
+    predicate valueControlsBranchEdge(BasicBlock bb1, BasicBlock bb2, GuardValue val) { none() }
+  }
+
+  predicate guardDirectlyControlsBlock(Guard guard, BasicBlock bb, GuardValue val) { none() }
+
+  predicate supportBarrierGuardsOnPhiEdges() { none() }
+}
+
+private module DataFlowIntegrationImpl = Impl::DataFlowIntegration<DataFlowIntegrationInput>;
+
+/** Provides shared SSA nodes and local flow steps for Go data-flow analysis. */
+cached
+module DataFlowIntegration {
+  import DataFlowIntegrationImpl
+
+  /**
+   * Holds if the value of `v` flows from `nodeFrom` to `nodeTo` in one local SSA step.
+   *
+   * `isUseStep` is `true` when `nodeFrom` is a (post-update) read node and
+   * `nodeTo` is a read node or phi (read) node.
+   */
+  cached
+  predicate localFlowStep(SsaSourceVariable v, Node nodeFrom, Node nodeTo, boolean isUseStep) {
+    DataFlowIntegrationImpl::localFlowStep(v, nodeFrom, nodeTo, isUseStep)
+  }
+}
 
 /** Gets the control-flow root containing `def`. */
 ControlFlow::Root getSsaDefinitionRoot(Ssa::SsaDefinition def) {
